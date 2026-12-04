@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">龚涛2024110509</string>
+    <string name="app_slogan">云音 · 听见好音乐</string>
+    <string name="nav_home">首页</string>
+    <string name="nav_discover">发现</string>
+    <string name="nav_profile">我的</string>
+    <string name="label_recommend">推荐歌单</string>
+    <string name="label_search">搜索音乐、歌手、歌单</string>
+    <string name="label_play_all">播放全部</string>
+    <string name="label_comment">评论</string>
+    <string name="label_favorite">我喜欢的音乐</string>
+</resources>
