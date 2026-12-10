@@ -3,6 +3,7 @@ package com.gongtao.yunyin.data
 import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
@@ -72,7 +73,7 @@ class UserPreferences(context: Context) {
         val KEY_HIGH_QUALITY = booleanPreferencesKey("high_quality")
         val KEY_NOTIFICATION = booleanPreferencesKey("notification")
         val KEY_DARK_MODE = booleanPreferencesKey("dark_mode")
-        val KEY_SLEEP_MINUTES = booleanPreferencesKey("sleep_minutes")
+        val KEY_SLEEP_MINUTES = intPreferencesKey("sleep_minutes")
         val KEY_SEARCH_HISTORY = stringPreferencesKey("search_history")
     }
 }
