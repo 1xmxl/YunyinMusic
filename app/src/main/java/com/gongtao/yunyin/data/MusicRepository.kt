@@ -1,5 +1,6 @@
 package com.gongtao.yunyin.data
 
+import androidx.compose.runtime.mutableStateOf
 import com.gongtao.yunyin.ui.theme.CoverPalettes
 import java.util.Calendar
 
@@ -44,12 +45,20 @@ fun formatDuration(ms: Long): String {
 }
 
 /**
- * 本地曲库。课程项目用内置数据模拟服务端返回，
- * 界面层只依赖本类接口，后续可替换为网络实现。
+ * 曲库仓库。
+ *
+ * <p>数据有两份来源：
+ * <ol>
+ *   <li>内置演示数据（下面的 defaultXxx），后端没启动时 APP 仍然能完整演示；</li>
+ *   <li>后端 REST 接口拉回来的数据，由 PlayerViewModel 在启动时调用 [install] 覆盖。</li>
+ * </ol>
+ *
+ * <p>内部用 Compose 的 mutableStateOf 保存，所以换成服务器数据后，
+ * 所有读 [songs] / [playlists] 的界面会自动重组刷新，界面层不需要额外改动。
  */
 object MusicRepository {
 
-    val songs: List<Song> = listOf(
+    val defaultSongs: List<Song> = listOf(
         Song("s01", "晴天", "周杰伦", "叶惠美", 269_000, 0, listOf("华语", "经典", "青春")),
         Song("s02", "起风了", "买辣椒也用券", "起风了", 325_000, 1, listOf("华语", "热门", "治愈")),
         Song("s03", "海阔天空", "Beyond", "乐与怒", 326_000, 2, listOf("粤语", "摇滚", "经典")),
@@ -64,8 +73,8 @@ object MusicRepository {
         Song("s12", "蓝白红", "张学友", "蓝白红", 264_000, 1, listOf("粤语", "经典"))
     )
 
-    val playlists: List<Playlist> = listOf(
-        Playlist("p01", "每日推荐", "根据你的口味实时生成", songs.map { it.id }, 0, "128.6万", "推荐"),
+    val defaultPlaylists: List<Playlist> = listOf(
+        Playlist("p01", "每日推荐", "根据你的口味实时生成", defaultSongs.map { it.id }, 0, "128.6万", "推荐"),
         Playlist("p02", "华语经典：那些循环过的歌", "一代人的旋律记忆", listOf("s01", "s05", "s06", "s10", "s12"), 1, "89.2万", "华语"),
         Playlist("p03", "深夜emo研究所", "戴上耳机，和自己待一会", listOf("s02", "s08", "s11", "s09"), 4, "64.7万", "心情"),
         Playlist("p04", "摇滚不死", "把音量调到最大", listOf("s03", "s04", "s07"), 2, "42.1万", "摇滚"),
@@ -75,9 +84,9 @@ object MusicRepository {
         Playlist("p08", "专注学习白噪音歌单", "安静但不孤单", listOf("s05", "s11", "s06"), 6, "51.6万", "场景")
     )
 
-    val categories: List<String> = listOf("推荐", "华语", "心情", "摇滚", "场景", "民谣", "粤语")
+    val defaultCategories: List<String> = listOf("推荐", "华语", "心情", "摇滚", "场景", "民谣", "粤语")
 
-    private val mutableComments = mutableListOf(
+    private val defaultComments = listOf(
         Comment("c01", "s01", "小桥流水", 1, "前奏一响，整个夏天都回来了。", "2小时前", 128),
         Comment("c02", "s01", "听见风", 2, "这首歌陪我走过了整个高三。", "5小时前", 86),
         Comment("c03", "s01", "MOS", 3, "歌词本翻到泛黄，还是会跟着唱。", "昨天", 45),
@@ -88,11 +97,51 @@ object MusicRepository {
         Comment("c08", "s11", "小酒馆", 0, "成都，带不走的只有你。", "4天前", 154)
     )
 
-    val comments: List<Comment> get() = mutableComments.toList()
+    /** 榜单：key 与界面上的 Tab 文案保持一致，value 是歌曲 id 顺序。 */
+    private val defaultRankings: Map<String, List<String>> = mapOf(
+        "飙升榜" to listOf("s02", "s04", "s09", "s01", "s08", "s11", "s03", "s05"),
+        "新歌榜" to listOf("s09", "s04", "s02", "s07", "s12", "s08", "s01", "s11"),
+        "热歌榜" to listOf("s01", "s04", "s02", "s03", "s09", "s05", "s11", "s06")
+    )
 
-    fun getSong(id: String): Song = songs.firstOrNull { it.id == id } ?: songs.first()
+    private val songState = mutableStateOf(defaultSongs)
+    private val playlistState = mutableStateOf(defaultPlaylists)
+    private val categoryState = mutableStateOf(defaultCategories)
+    private val commentState = mutableStateOf(defaultComments)
+    private val rankingState = mutableStateOf(defaultRankings)
 
-    fun getPlaylist(id: String): Playlist = playlists.firstOrNull { it.id == id } ?: playlists.first()
+    val songs: List<Song> get() = songState.value
+    val playlists: List<Playlist> get() = playlistState.value
+    val categories: List<String> get() = categoryState.value
+    val comments: List<Comment> get() = commentState.value
+
+    /** 用服务器数据整体替换曲库。songs 为空时保持内置数据，避免接口异常导致白屏。 */
+    fun install(
+        newSongs: List<Song> = emptyList(),
+        newPlaylists: List<Playlist> = emptyList(),
+        newCategories: List<String> = emptyList(),
+        newRankings: Map<String, List<String>> = emptyMap(),
+        newComments: List<Comment>? = null
+    ) {
+        if (newSongs.isNotEmpty()) songState.value = newSongs
+        if (newPlaylists.isNotEmpty()) playlistState.value = newPlaylists
+        if (newCategories.isNotEmpty()) categoryState.value = newCategories
+        if (newRankings.isNotEmpty()) {
+            // 服务器缺某个榜单时，保留内置的兜底顺序
+            rankingState.value = defaultRankings + newRankings
+        }
+        if (newComments != null) commentState.value = newComments
+    }
+
+    fun setComments(list: List<Comment>) {
+        commentState.value = list
+    }
+
+    fun getSong(id: String): Song =
+        songs.firstOrNull { it.id == id } ?: defaultSongs.firstOrNull { it.id == id } ?: songs.firstOrNull() ?: defaultSongs.first()
+
+    fun getPlaylist(id: String): Playlist =
+        playlists.firstOrNull { it.id == id } ?: defaultPlaylists.first()
 
     fun songsOf(playlist: Playlist): List<Song> = playlist.songIds.map(::getSong)
 
@@ -100,7 +149,8 @@ object MusicRepository {
 
     /** 每日推荐：按星期几旋转歌曲顺序，保证每天打开看到的推荐不同。 */
     fun dailyPlaylist(): Playlist {
-        val base = playlists.first()
+        val base = playlists.firstOrNull() ?: defaultPlaylists.first()
+        if (base.songIds.isEmpty()) return base
         val offset = Calendar.getInstance().get(Calendar.DAY_OF_WEEK) % base.songIds.size
         val rotated = base.songIds.drop(offset) + base.songIds.take(offset)
         return base.copy(songIds = rotated)
@@ -127,6 +177,7 @@ object MusicRepository {
 
     fun commentsOf(songId: String): List<Comment> = comments.filter { it.songId == songId }
 
+    /** 本地插入一条评论（离线模式或乐观更新时用），返回新评论。 */
     fun addComment(songId: String, content: String, user: String): Comment? {
         val text = content.trim()
         if (text.isEmpty()) return null
@@ -139,23 +190,25 @@ object MusicRepository {
             time = "刚刚",
             likes = 0
         )
-        mutableComments.add(0, comment)
+        commentState.value = listOf(comment) + commentState.value
         return comment
     }
 
     fun likeComment(commentId: String, delta: Int) {
-        val index = mutableComments.indexOfFirst { it.id == commentId }
-        if (index >= 0) {
-            val old = mutableComments[index]
-            mutableComments[index] = old.copy(likes = (old.likes + delta).coerceAtLeast(0))
+        commentState.value = commentState.value.map {
+            if (it.id == commentId) it.copy(likes = (it.likes + delta).coerceAtLeast(0)) else it
         }
     }
 
-    fun ranking(type: String): List<Song> = when (type) {
-        "飙升榜" -> listOf("s02", "s04", "s09", "s01", "s08", "s11", "s03", "s05")
-        "新歌榜" -> listOf("s09", "s04", "s02", "s07", "s12", "s08", "s01", "s11")
-        else -> listOf("s01", "s04", "s02", "s03", "s09", "s05", "s11", "s06")
-    }.map(::getSong)
+    /** 用服务器返回的最新评论覆盖本地某一条，保证点赞数准确。 */
+    fun replaceComment(comment: Comment) {
+        commentState.value = commentState.value.map { if (it.id == comment.id) comment else it }
+    }
+
+    fun ranking(type: String): List<Song> {
+        val ids = rankingState.value[type] ?: defaultRankings[type] ?: defaultRankings.getValue("热歌榜")
+        return ids.map(::getSong)
+    }
 
     /** 本地音乐：用固定子集模拟已下载歌曲。 */
     val localSongs: List<Song> get() = listOf("s01", "s05", "s08", "s11", "s12").map(::getSong)

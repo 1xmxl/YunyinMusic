@@ -6,18 +6,40 @@ import com.gongtao.yunyin.data.Comment
 import com.gongtao.yunyin.data.LyricsRepository
 import com.gongtao.yunyin.data.MusicRepository
 import com.gongtao.yunyin.data.Song
+import com.gongtao.yunyin.data.UserPreferences
+import com.gongtao.yunyin.data.remote.ApiClient
+import com.gongtao.yunyin.data.remote.ApiException
+import com.gongtao.yunyin.data.remote.YunyinApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val MODE_NAMES = listOf("列表循环", "单曲循环", "随机播放")
 
+/** 与后端的连接状态，界面用它显示「已连接 / 离线」。 */
+enum class ServerStatus { UNKNOWN, CHECKING, ONLINE, OFFLINE }
+
+data class ServerState(
+    val status: ServerStatus = ServerStatus.UNKNOWN,
+    val message: String = "尚未连接服务器",
+    val songCount: Int = 0
+) {
+    val online: Boolean get() = status == ServerStatus.ONLINE
+}
+
 /**
- * 全应用共享的播放器状态。
- * 关键约定：点击歌曲一定切换并播放该曲；暂停/继续只能通过播放按钮，
- * 避免“点同一首歌却暂停”这种反直觉行为。
+ * 全应用共享的播放器状态 + 服务端数据同步。
+ *
+ * <p>播放相关逻辑保持纯本地（演示时不断网也能放），
+ * 曲库 / 评论 / 收藏 / 登录则走后端接口：
+ * 后端可用时用服务器数据覆盖内置数据，不可用时自动退回离线模式。
  */
 class PlayerViewModel : ViewModel() {
 
@@ -57,11 +79,31 @@ class PlayerViewModel : ViewModel() {
     private val _autoPlayNext = MutableStateFlow(true)
     val autoPlayNext: StateFlow<Boolean> = _autoPlayNext.asStateFlow()
 
+    // ---------------- 服务端状态 ----------------
+
+    private val _serverState = MutableStateFlow(ServerState())
+    val serverState: StateFlow<ServerState> = _serverState.asStateFlow()
+
+    private val _syncing = MutableStateFlow(false)
+    val syncing: StateFlow<Boolean> = _syncing.asStateFlow()
+
+    private val _userId = MutableStateFlow(0L)
+    val userId: StateFlow<Long> = _userId.asStateFlow()
+
+    private val _userName = MutableStateFlow("")
+    val userName: StateFlow<String> = _userName.asStateFlow()
+
+    private lateinit var preferences: UserPreferences
+    private var attached = false
+
     val modeName: String get() = MODE_NAMES[_playMode.value]
 
     val queueSongs: List<Song> get() = _queue.value.map { MusicRepository.getSong(it) }
 
     val currentPositionMs: Long get() = (_progress.value * _currentSong.value.durationMs).toLong()
+
+    /** 评论时展示的昵称：已登录用账号昵称，否则用游客名。 */
+    val commentAuthor: String get() = _userName.value.ifBlank { "龚涛2024110509" }
 
     fun lyricsOfCurrent(): List<com.gongtao.yunyin.data.LyricLine> =
         LyricsRepository.of(_currentSong.value.id)
@@ -69,6 +111,253 @@ class PlayerViewModel : ViewModel() {
     init {
         startTicker()
     }
+
+    // ---------------- 初始化与同步 ----------------
+
+    /**
+     * MainActivity 创建 DataStore 后调用一次：读取服务器地址 / 登录态，
+     * 然后立刻拉一次服务器数据。
+     */
+    fun attach(prefs: UserPreferences) {
+        if (attached) return
+        attached = true
+        preferences = prefs
+        viewModelScope.launch {
+            val settings = prefs.settingsFlow.first()
+            ApiClient.baseUrl = settings.serverUrl.ifBlank { com.gongtao.yunyin.data.DEFAULT_SERVER_URL }
+            ApiClient.token = settings.token.ifBlank { null }
+            _userId.value = settings.userId
+            _userName.value = if (settings.loggedIn) settings.nickname else ""
+
+            syncFromServer()
+            if (settings.loggedIn && settings.userId > 0) loadFavorites()
+        }
+    }
+
+    /** 全量同步：健康检查 → 歌曲 / 歌单 / 分类 / 榜单 / 评论。 */
+    fun syncFromServer() {
+        viewModelScope.launch {
+            if (_syncing.value) return@launch
+            _syncing.value = true
+            _serverState.value = ServerState(ServerStatus.CHECKING, "正在连接服务器…")
+            try {
+                val healthy = YunyinApi.health()
+                if (!healthy) throw ApiException("服务器返回状态异常")
+
+                val songs = YunyinApi.songs()
+                val playlists = YunyinApi.playlists()
+                val categories = runCatching { YunyinApi.categories() }
+                    .getOrDefault(MusicRepository.defaultCategories)
+                val rankings = loadRankings()
+                val comments = loadAllComments(songs)
+
+                withContext(Dispatchers.Main) {
+                    MusicRepository.install(
+                        newSongs = songs,
+                        newPlaylists = playlists,
+                        newCategories = categories,
+                        newRankings = rankings,
+                        newComments = comments
+                    )
+                    _comments.value = MusicRepository.comments
+                    // 内置歌曲对象已被替换成服务器对象，按 id 重新取一次，播放进度不受影响
+                    _currentSong.value = MusicRepository.getSong(_currentSong.value.id)
+                    _queue.value = _queue.value.filter { id -> MusicRepository.songs.any { it.id == id } }
+                        .ifEmpty { MusicRepository.songs.map { it.id } }
+                    _serverState.value = ServerState(
+                        ServerStatus.ONLINE,
+                        "已连接服务器 · ${songs.size} 首歌曲",
+                        songs.size
+                    )
+                }
+            } catch (e: ApiException) {
+                _serverState.value = ServerState(
+                    ServerStatus.OFFLINE,
+                    e.message ?: "服务器不可用，当前为离线演示模式"
+                )
+            } catch (e: Exception) {
+                _serverState.value = ServerState(
+                    ServerStatus.OFFLINE,
+                    "同步失败：${e.message ?: e.javaClass.simpleName}"
+                )
+            } finally {
+                _syncing.value = false
+            }
+        }
+    }
+
+    private suspend fun loadRankings(): Map<String, List<String>> = coroutineScope {
+        val hot = async { runCatching { YunyinApi.ranking("hot") }.getOrDefault(emptyList()) }
+        val soaring = async { runCatching { YunyinApi.ranking("soaring") }.getOrDefault(emptyList()) }
+        val fresh = async { runCatching { YunyinApi.ranking("new") }.getOrDefault(emptyList()) }
+        mapOf(
+            "热歌榜" to hot.await().map { it.id },
+            "飙升榜" to soaring.await().map { it.id },
+            "新歌榜" to fresh.await().map { it.id }
+        ).filterValues { it.isNotEmpty() }
+    }
+
+    private suspend fun loadAllComments(songs: List<Song>): List<Comment> = coroutineScope {
+        songs.map { song ->
+            async { runCatching { YunyinApi.comments(song.id) }.getOrDefault(emptyList()) }
+        }.flatMap { it.await() }
+    }
+
+    // ---------------- 账号 ----------------
+
+    /** 登录。成功返回昵称，失败抛出 ApiException（message 可直接提示用户）。 */
+    suspend fun login(username: String, password: String): String {
+        val result = YunyinApi.login(username.trim(), password)
+        ApiClient.token = result.token
+        _userId.value = result.userId
+        _userName.value = result.nickname
+        preferences.saveSession(result.token, result.userId, result.username, result.nickname)
+        loadFavoritesNow()
+        return result.nickname
+    }
+
+    /** 注册并直接登录。 */
+    suspend fun register(username: String, password: String, nickname: String): String {
+        val result = YunyinApi.register(username.trim(), password, nickname.ifBlank { username.trim() })
+        ApiClient.token = result.token
+        _userId.value = result.userId
+        _userName.value = result.nickname
+        preferences.saveSession(result.token, result.userId, result.username, result.nickname)
+        loadFavoritesNow()
+        return result.nickname
+    }
+
+    /** 离线演示用：不连后端，仅在本机标记登录。 */
+    fun loginOffline(nickname: String) {
+        _userName.value = nickname
+        viewModelScope.launch { preferences.setNickname(nickname) }
+    }
+
+    fun logout() {
+        viewModelScope.launch {
+            preferences.clearSession()
+            ApiClient.token = null
+            _userId.value = 0
+            _userName.value = ""
+            _favorites.value = LinkedHashSet()
+        }
+    }
+
+    fun updateServerUrl(url: String, onDone: (Boolean, String) -> Unit = { _, _ -> }) {
+        val normalized = url.trim().trimEnd('/')
+        if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
+            onDone(false, "地址需以 http:// 或 https:// 开头")
+            return
+        }
+        viewModelScope.launch {
+            preferences.setServerUrl(normalized)
+            ApiClient.baseUrl = normalized
+            val ok = runCatching { YunyinApi.health() }.getOrDefault(false)
+            onDone(ok, if (ok) "连接成功" else "连接失败，请检查后端是否启动、地址是否正确")
+            if (ok) syncFromServer()
+        }
+    }
+
+    /** 服务器地址是否已配置（给设置页展示用）。 */
+    fun currentBaseUrl(): String = ApiClient.baseUrl
+
+    // ---------------- 收藏 ----------------
+
+    private fun loadFavorites() {
+        viewModelScope.launch { loadFavoritesNow() }
+    }
+
+    private suspend fun loadFavoritesNow() {
+        val uid = _userId.value
+        if (uid <= 0) return
+        runCatching { YunyinApi.favorites(uid) }.onSuccess { list ->
+            withContext(Dispatchers.Main) {
+                _favorites.value = LinkedHashSet(list.map { it.id })
+            }
+        }
+    }
+
+    /** 手动刷新收藏（收藏页下拉 / 登录后）。 */
+    fun refreshFavorites() = loadFavorites()
+
+    fun toggleFavorite(id: String) {
+        val adding = !_favorites.value.contains(id)
+        _favorites.value = if (adding) {
+            LinkedHashSet(_favorites.value + id)
+        } else {
+            LinkedHashSet(_favorites.value - id)
+        }
+        val uid = _userId.value
+        if (uid <= 0) return
+        viewModelScope.launch {
+            runCatching { YunyinApi.setFavorite(uid, id, adding) }.onFailure {
+                // 同步失败则回滚，避免本地与服务端不一致
+                withContext(Dispatchers.Main) {
+                    _favorites.value = if (adding) {
+                        LinkedHashSet(_favorites.value - id)
+                    } else {
+                        LinkedHashSet(_favorites.value + id)
+                    }
+                }
+            }
+        }
+    }
+
+    fun togglePlaylistFavorite(id: String) {
+        _favoritePlaylists.value = if (_favoritePlaylists.value.contains(id)) {
+            LinkedHashSet(_favoritePlaylists.value - id)
+        } else {
+            LinkedHashSet(_favoritePlaylists.value + id)
+        }
+    }
+
+    // ---------------- 评论 ----------------
+
+    /** 先本地插入（界面立刻可见），已登录且在线时再提交到服务器并刷新该曲评论。 */
+    fun addComment(songId: String, content: String, user: String = commentAuthor) {
+        val text = content.trim()
+        if (text.isEmpty()) return
+        MusicRepository.addComment(songId, text, user)
+        _comments.value = MusicRepository.comments
+
+        if (_serverState.value.online) {
+            viewModelScope.launch {
+                runCatching { YunyinApi.addComment(songId, text, user) }
+                    .onSuccess { refreshComments(songId) }
+            }
+        }
+    }
+
+    fun toggleCommentLike(commentId: String) {
+        val liked = _likedComments.value.contains(commentId)
+        MusicRepository.likeComment(commentId, if (liked) -1 else 1)
+        _likedComments.value = if (liked) _likedComments.value - commentId else _likedComments.value + commentId
+        _comments.value = MusicRepository.comments
+
+        if (!_serverState.value.online) return
+        viewModelScope.launch {
+            runCatching { YunyinApi.like(commentId, !liked) }.onSuccess { fresh ->
+                withContext(Dispatchers.Main) { MusicRepository.replaceComment(fresh) }
+                _comments.value = MusicRepository.comments
+            }
+        }
+    }
+
+    /** 拉取某一首歌的最新评论并与其他歌曲的评论合并。 */
+    fun refreshComments(songId: String) {
+        if (!_serverState.value.online) return
+        viewModelScope.launch {
+            runCatching { YunyinApi.comments(songId) }.onSuccess { fresh ->
+                withContext(Dispatchers.Main) {
+                    val others = MusicRepository.comments.filter { it.songId != songId }
+                    MusicRepository.setComments(fresh + others)
+                    _comments.value = MusicRepository.comments
+                }
+            }
+        }
+    }
+
+    // ---------------- 播放 ----------------
 
     /** 每秒推进进度；睡眠定时到点自动暂停。 */
     private fun startTicker() {
@@ -183,22 +472,6 @@ class PlayerViewModel : ViewModel() {
         _progress.value = (positionMs.toFloat() / duration).coerceIn(0f, 1f)
     }
 
-    fun toggleFavorite(id: String) {
-        _favorites.value = if (_favorites.value.contains(id)) {
-            LinkedHashSet(_favorites.value - id)
-        } else {
-            LinkedHashSet(_favorites.value + id)
-        }
-    }
-
-    fun togglePlaylistFavorite(id: String) {
-        _favoritePlaylists.value = if (_favoritePlaylists.value.contains(id)) {
-            LinkedHashSet(_favoritePlaylists.value - id)
-        } else {
-            LinkedHashSet(_favoritePlaylists.value + id)
-        }
-    }
-
     fun cycleMode() {
         _playMode.value = (_playMode.value + 1) % MODE_NAMES.size
     }
@@ -210,23 +483,6 @@ class PlayerViewModel : ViewModel() {
     /** minutes = 0 表示关闭定时。 */
     fun setSleepMinutes(minutes: Int) {
         _sleepRemainingMs.value = if (minutes > 0) minutes * 60_000L else 0L
-    }
-
-    fun addComment(songId: String, content: String, user: String = "龚涛2024110509") {
-        if (MusicRepository.addComment(songId, content, user) != null) {
-            _comments.value = MusicRepository.comments
-        }
-    }
-
-    fun toggleCommentLike(commentId: String) {
-        _likedComments.value = if (_likedComments.value.contains(commentId)) {
-            MusicRepository.likeComment(commentId, -1)
-            _likedComments.value - commentId
-        } else {
-            MusicRepository.likeComment(commentId, 1)
-            _likedComments.value + commentId
-        }
-        _comments.value = MusicRepository.comments
     }
 
     fun addToQueue(song: Song) {

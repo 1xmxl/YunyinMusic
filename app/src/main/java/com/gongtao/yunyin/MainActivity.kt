@@ -22,6 +22,8 @@ class MainActivity : ComponentActivity() {
 
         val player = ViewModelProvider(this)[PlayerViewModel::class.java]
         val preferences = UserPreferences(this)
+        // 读取服务器地址与登录态，并异步同步后端曲库
+        player.attach(preferences)
 
         setContent {
             val settings by preferences.settingsFlow.collectAsState(AppSettings())
