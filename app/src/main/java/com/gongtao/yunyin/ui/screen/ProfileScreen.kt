@@ -52,6 +52,7 @@ import androidx.navigation.NavController
 import com.gongtao.yunyin.data.AppSettings
 import com.gongtao.yunyin.data.UserPreferences
 import com.gongtao.yunyin.player.PlayerViewModel
+import com.gongtao.yunyin.player.ServerStatus
 import com.gongtao.yunyin.ui.components.AlbumCover
 import com.gongtao.yunyin.ui.components.AppTopBar
 import com.gongtao.yunyin.ui.theme.BrandRed
@@ -67,6 +68,8 @@ fun ProfileScreen(
     val favorites by player.favorites.collectAsState()
     val favoritePlaylists by player.favoritePlaylists.collectAsState()
     val recent by player.recent.collectAsState()
+    val server by player.serverState.collectAsState()
+    val syncing by player.syncing.collectAsState()
     val scope = rememberCoroutineScope()
     var showAbout by remember { mutableStateOf(false) }
     var showEditName by remember { mutableStateOf(false) }
@@ -130,6 +133,55 @@ fun ProfileScreen(
                 }
             }
 
+            // 后端连接状态：一眼看出数据来自服务器还是内置演示数据
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when (server.status) {
+                                    ServerStatus.ONLINE -> Color(0xFF34C759)
+                                    ServerStatus.CHECKING -> Color(0xFFFFB300)
+                                    ServerStatus.OFFLINE -> MaterialTheme.colorScheme.error
+                                    ServerStatus.UNKNOWN -> Color(0xFFBDBDBD)
+                                }
+                            )
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            when (server.status) {
+                                ServerStatus.ONLINE -> "已连接后端"
+                                ServerStatus.CHECKING -> "正在同步数据"
+                                ServerStatus.OFFLINE -> "离线模式"
+                                ServerStatus.UNKNOWN -> "未连接"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            server.message,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = { player.syncFromServer() }, enabled = !syncing) {
+                        Text(if (syncing) "同步中" else "刷新")
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -157,11 +209,8 @@ fun ProfileScreen(
                     ProfileItem(Icons.Filled.Settings, "设置", "播放与外观") { navController.navigate("settings") }
                     ProfileItem(Icons.Filled.Info, "关于云音", "版本 1.0") { showAbout = true }
                     if (settings.loggedIn) {
-                        ProfileItem(Icons.Filled.Logout, "退出登录", "") {
-                            scope.launch {
-                                preferences.setLoggedIn(false)
-                                preferences.setNickname("龚涛2024110509")
-                            }
+                        ProfileItem(Icons.Filled.Logout, "退出登录", settings.username) {
+                            player.logout()
                         }
                     } else {
                         ProfileItem(Icons.Filled.AccountCircle, "登录 / 注册", "") { navController.navigate("login") }

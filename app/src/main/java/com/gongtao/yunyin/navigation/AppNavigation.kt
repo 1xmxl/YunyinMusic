@@ -101,7 +101,7 @@ fun AppNavigation(player: PlayerViewModel, preferences: UserPreferences) {
             composable("recent") { RecentScreen(navController, player) }
             composable("local") { LocalMusicScreen(navController, player) }
             composable("settings") { SettingsScreen(navController, preferences, player) }
-            composable("login") { LoginScreen(navController, preferences) }
+            composable("login") { LoginScreen(navController, player, preferences) }
 
             composable(
                 route = "playlist/{playlistId}",

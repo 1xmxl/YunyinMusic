@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -23,7 +25,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -31,6 +36,7 @@ import androidx.navigation.NavController
 import com.gongtao.yunyin.data.AppSettings
 import com.gongtao.yunyin.data.UserPreferences
 import com.gongtao.yunyin.player.PlayerViewModel
+import com.gongtao.yunyin.player.ServerStatus
 import com.gongtao.yunyin.ui.components.AppTopBar
 import com.gongtao.yunyin.ui.components.SectionHeader
 import kotlinx.coroutines.launch
@@ -42,7 +48,12 @@ fun SettingsScreen(
     player: PlayerViewModel
 ) {
     val settings by preferences.settingsFlow.collectAsState(AppSettings())
+    val server by player.serverState.collectAsState()
     val scope = rememberCoroutineScope()
+    var showServer by remember { mutableStateOf(false) }
+    var urlDraft by remember { mutableStateOf("") }
+    var testMessage by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
 
     LaunchedEffect(settings.autoPlayNext) {
         player.setAutoPlayNext(settings.autoPlayNext)
@@ -102,6 +113,51 @@ fun SettingsScreen(
                 }
             }
 
+            SectionHeader("服务器与数据", subtitle = "APP 通过 REST 接口读取后端数据")
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable {
+                        urlDraft = settings.serverUrl
+                        testMessage = ""
+                        showServer = true
+                    },
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("服务器地址", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            settings.serverUrl,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            when (server.status) {
+                                ServerStatus.ONLINE -> "已连接 · ${server.message}"
+                                ServerStatus.CHECKING -> "连接中…"
+                                ServerStatus.OFFLINE -> "未连接：${server.message}"
+                                ServerStatus.UNKNOWN -> "未检测"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (server.status == ServerStatus.OFFLINE) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
+                    }
+                    Text("›", style = MaterialTheme.typography.titleMedium)
+                }
+            }
+
             SectionHeader("外观与通用", subtitle = "个性化你的云音")
             SettingSwitch(
                 title = "深色模式",
@@ -157,6 +213,57 @@ fun SettingsScreen(
                     .padding(16.dp)
             )
         }
+    }
+
+    if (showServer) {
+        AlertDialog(
+            onDismissRequest = { showServer = false },
+            title = { Text("服务器地址") },
+            text = {
+                Column {
+                    Text(
+                        "模拟器保持 10.0.2.2，真机改成电脑的局域网 IP（同一 WiFi）。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = urlDraft,
+                        onValueChange = { urlDraft = it; testMessage = "" },
+                        label = { Text("例如 http://192.168.1.8:8080") },
+                        singleLine = true
+                    )
+                    if (testMessage.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            testMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (testMessage.contains("成功")) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !testing,
+                    onClick = {
+                        testing = true
+                        player.updateServerUrl(urlDraft) { ok, msg ->
+                            testing = false
+                            testMessage = msg
+                            if (ok) showServer = false
+                        }
+                    }
+                ) { Text(if (testing) "测试中…" else "保存并测试") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showServer = false }) { Text("取消") }
+            }
+        )
     }
 }
 
